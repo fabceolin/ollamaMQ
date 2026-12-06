@@ -1,3 +1,4 @@
+use axum::ServiceExt;
 use axum::{
     Router,
     extract::{Request, State},
@@ -13,6 +14,7 @@ use tokio::sync::Notify;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
+mod clientpath;
 mod config;
 mod control;
 mod dispatcher;
@@ -417,6 +419,10 @@ async fn main() {
         .route("/health", get(|| async { "OK" }))
         .merge(app)
         .with_state(state.clone());
+
+    // Fork: `/c/<client>/...` becomes `/...` with `X-User-ID: <client>`. It
+    // wraps the whole router so the rewrite runs before routing.
+    let app = clientpath::with_client_prefix(app);
 
     let addr = format!("{}:{}", host, port);
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();

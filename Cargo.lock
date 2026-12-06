@@ -1019,6 +1019,7 @@ dependencies = [
  "serde_yaml",
  "tokio",
  "tokio-stream",
+ "tower",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
