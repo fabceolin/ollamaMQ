@@ -373,12 +373,16 @@ fn llama_rules() -> crate::fieldrules::FieldRules {
 
 /// Call the real handler; a request that waits in the queue for more than
 /// 5 s fails the test instead of hanging it.
-async fn call_handler(state: &Arc<AppState>, body: &'static str) -> axum::response::Response {
+async fn call_handler_with(
+    state: &Arc<AppState>,
+    headers: HeaderMap,
+    body: &'static str,
+) -> axum::response::Response {
     let fut = proxy_handler(
         State(state.clone()),
         ConnectInfo("127.0.0.1:41001".parse().expect("addr")),
         Method::POST,
-        HeaderMap::new(),
+        headers,
         axum::extract::OriginalUri("/api/chat".parse().expect("uri")),
         Bytes::from_static(body.as_bytes()),
     );
@@ -386,6 +390,35 @@ async fn call_handler(state: &Arc<AppState>, body: &'static str) -> axum::respon
         .await
         .expect("the handler did not answer within 5 s")
         .into_response()
+}
+
+async fn call_handler(state: &Arc<AppState>, body: &'static str) -> axum::response::Response {
+    call_handler_with(state, HeaderMap::new(), body).await
+}
+
+/// Field test S6: the client's Content-Length describes the original body.
+/// Forwarded with a shorter rewritten body, it made the host wait for bytes
+/// that never came, until the request timeout.
+#[tokio::test]
+async fn rewritten_body_goes_out_with_its_own_length() {
+    let (url, _, bodies) = spawn_scripted_backend(always(200, 0)).await;
+    let state = fork_state(vec![url]);
+    arm_all(&state);
+    *state.field_rules.lock_or_recover() = llama_rules();
+    let worker = tokio::spawn(run_worker(state.clone()));
+    let body = r#"{"model":"llama3:q8","messages":[],"keep_alive":-1}"#;
+    let mut headers = HeaderMap::new();
+    headers.insert(axum::http::header::CONTENT_LENGTH, body.len().into());
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        "application/json".parse().expect("header"),
+    );
+    let res = call_handler_with(&state, headers, body).await;
+    worker.abort();
+    assert_eq!(res.status(), StatusCode::OK);
+    let got: serde_json::Value =
+        serde_json::from_slice(&bodies.lock_or_recover()[0]).expect("json");
+    assert_eq!(got, serde_json::json!({"model": "llama3", "messages": []}));
 }
 
 /// The backend receives the body after the rules, not the client's body.

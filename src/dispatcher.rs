@@ -2495,6 +2495,10 @@ pub async fn proxy_handler(
         crate::fieldrules::Outcome::Unchanged => body,
         crate::fieldrules::Outcome::Rewritten(new_body) => {
             debug!("Field rules rewrote {} for user {}", path, user_id);
+            // The client's length header describes the old body; the HTTP
+            // client sets the right one for the new body.
+            task_headers.remove(axum::http::header::CONTENT_LENGTH);
+            task_headers.remove(axum::http::header::TRANSFER_ENCODING);
             new_body
         }
         crate::fieldrules::Outcome::Rejected(msg) => {
