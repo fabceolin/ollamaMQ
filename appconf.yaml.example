@@ -57,6 +57,16 @@ settings:
   request_log_max_bytes: 10485760             # rotate when file exceeds this (default 10 MiB)
   request_log_max_files: 5                    # rotated files kept as .0 .1 ... (default 5)
   log_content_limit: 65536                    # max body bytes captured per record, min 1024 (default 64 KiB)
+  # --- Fork additions (see README "Fork additions") --------------------------
+  backend_cooldown_secs: 5     # cooldown after a 5xx/transport error on an inference call;
+                               # doubles per failure in a row, max 12x (default 5)
+  # user_weights:              # fair-share weight per user (X-User-ID or /c/<client>/);
+  #   interativo: 4            # unlisted users have weight 1; absent = upstream round robin
+  #   priming: 1
+  # canonical_model: "qwen3.6-35b-a3b-mtp:UD-IQ4_XS"  # other tags of it become this name
+  # model_aliases: ["qwen3.6:35b"]                     # other names for canonical_model
+  # strip_keep_alive: true     # remove keep_alive from Ollama-native requests
+  # max_num_ctx: 131072        # remove options.num_ctx up to this; refuse a larger one (400)
 
 # --- Models to load onto backends -------------------------------------------
 # Fields per model:

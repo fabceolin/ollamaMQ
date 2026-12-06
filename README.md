@@ -6,6 +6,11 @@
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Ollama](https://img.shields.io/badge/Ollama-Proxy-7ed321.svg)
 
+> **Fork note.** This fork (`fabceolin/ollamaMQ`, branch `feat/licityeasy-broker`) adds backend cooldown with
+> requeue, client identity from a `/c/<client>/` URL prefix, weighted fair share and request field rules.
+> See [Fork additions](#fork-additions). Without the new settings it behaves as upstream, except for the
+> cooldown and requeue, which are always on.
+
 ## 🚀 Features
 
 - **Multi-Backend Load Balancing**: Distribute requests across multiple Ollama or LM Studio instances using a **Least Connections + Round Robin** strategy. Automatically detects backend API type (Ollama `/api/*` vs OpenAI `/v1/*`) and routes each request only to a compatible backend — even when a specific model is requested, so an Ollama-family call never reaches an LM Studio server that merely lists the same model.
@@ -516,3 +521,85 @@ You can use the provided `test_dispatcher.sh` script to simulate multiple users 
 ## 📝 License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details (if applicable).
+
+## Fork additions
+
+Four changes for a pool of Ollama hosts that each keep one model loaded, with
+`max_concurrent_per_backend: 1`.
+
+### 1. Backend cooldown and requeue (always on)
+
+Upstream, a backend that fails fast frees its slot at once, so it receives every
+waiting request until the next health probe (every 10 s). A backend that answers
+5xx while `/api/tags` still works (for example, a dead llama runner) never leaves
+rotation. In a test with fake one-slot hosts, 52 of 60 queued requests failed in
+10 ms after one host was killed, and 28 of 30 failed with a host that answered 500.
+
+Now a 5xx or a transport error on an inference route (`/api/chat`,
+`/api/generate`, `/api/embed`, `/api/embeddings`, `/v1/chat/completions`,
+`/v1/completions`, `/v1/embeddings`) does two things:
+
+- The backend cools down: no new inference requests for 5 s, doubled for each
+  failure in a row, at most 12 times the base. A served call ends the streak.
+  A backend that comes back online after a failed probe starts without cooldown.
+- The request goes back to the front of its user's queue, at most 2 times, while
+  the client still waits. The third failure is sent to the client.
+
+A timeout does not count: a slow call is not a dead host. Set the base with
+`settings.backend_cooldown_secs` (default 5).
+
+### 2. Client identity from the URL
+
+A call to `/c/<client>/api/chat` is served as `/api/chat` with
+`X-User-ID: <client>`, which replaces any header the client sent. A client gets
+its own fair-share queue by changing only its base URL, for example
+`http://broker:11435/c/waz`. A name is 1 to 64 characters of `A-Z a-z 0-9 . _ -`.
+The rewrite runs before routing, so every route, the API-key auth and the body
+limit work as usual. Requests without a prefix or header are user `anonymous`.
+
+### 3. Weighted fair share
+
+```yaml
+settings:
+  user_weights: {interativo: 4, waz: 1, miguel: 1, priming: 1}
+```
+
+While several users have waiting work, the next slot goes to the user with the
+lowest recent load (one point per dispatched request, half-life 5 min) divided
+by its weight. With `a: 3, b: 1`, `a` gets 3 slots for each slot of `b`. An
+unlisted user has weight 1. Weights that are not finite or not above zero are
+dropped. Without `user_weights`, the upstream round robin applies.
+
+A user that was idle starts with a low load, so its first requests go ahead of
+a user that has run for a long time. This is intended: a short interactive call
+waits for one slot, not for the whole backlog.
+
+### 4. Field rules
+
+```yaml
+settings:
+  canonical_model: "qwen3.6-35b-a3b-mtp:UD-IQ4_XS"
+  model_aliases: ["qwen3.6:35b"]
+  strip_keep_alive: true
+  max_num_ctx: 131072
+```
+
+Applied to the JSON body before the request is queued:
+
+- `model`: another tag of `canonical_model` (same name before `:`, any case), or
+  an entry of `model_aliases` (any case), becomes `canonical_model`. Other
+  models keep their names. All inference routes.
+- `keep_alive`: removed. Ollama-native routes.
+- `options.num_ctx`: removed when it is at most `max_num_ctx`, so the host
+  default context applies; a larger value gets `400` and is not queued.
+  Ollama-native routes.
+
+A body with nothing to change, or that is not a JSON object, is forwarded byte
+for byte. Without these settings nothing changes.
+
+### Tests
+
+`cargo test` runs the upstream suite and the fork's tests
+(`src/dispatcher/fork_tests.rs`, `src/clientpath.rs`, `src/fieldrules.rs`).
+Upstream is not `cargo fmt` clean, so format only the fork's files; do not run
+`cargo fmt` on the whole crate, because it makes rebases on upstream conflict.
