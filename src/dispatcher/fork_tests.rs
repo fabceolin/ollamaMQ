@@ -361,3 +361,68 @@ async fn health_round_clears_cooldown_of_a_restarted_backend() {
     assert!(b.down_until.is_none());
     assert_eq!(b.fail_streak, 0);
 }
+
+fn llama_rules() -> crate::fieldrules::FieldRules {
+    crate::fieldrules::FieldRules {
+        canonical_model: Some("llama3".into()),
+        model_aliases: Vec::new(),
+        strip_keep_alive: true,
+        max_num_ctx: Some(8192),
+    }
+}
+
+/// Call the real handler; a request that waits in the queue for more than
+/// 5 s fails the test instead of hanging it.
+async fn call_handler(state: &Arc<AppState>, body: &'static str) -> axum::response::Response {
+    let fut = proxy_handler(
+        State(state.clone()),
+        ConnectInfo("127.0.0.1:41001".parse().expect("addr")),
+        Method::POST,
+        HeaderMap::new(),
+        axum::extract::OriginalUri("/api/chat".parse().expect("uri")),
+        Bytes::from_static(body.as_bytes()),
+    );
+    tokio::time::timeout(Duration::from_secs(5), fut)
+        .await
+        .expect("the handler did not answer within 5 s")
+        .into_response()
+}
+
+/// The backend receives the body after the rules, not the client's body.
+#[tokio::test]
+async fn backend_receives_the_rewritten_body() {
+    let (url, _, bodies) = spawn_scripted_backend(always(200, 0)).await;
+    let state = fork_state(vec![url]);
+    arm_all(&state);
+    *state.field_rules.lock_or_recover() = llama_rules();
+    let worker = tokio::spawn(run_worker(state.clone()));
+    let res = call_handler(
+        &state,
+        r#"{"model":"llama3:q8","messages":[],"keep_alive":-1,"options":{"num_ctx":4096}}"#,
+    )
+    .await;
+    worker.abort();
+    assert_eq!(res.status(), StatusCode::OK);
+    let got: serde_json::Value =
+        serde_json::from_slice(&bodies.lock_or_recover()[0]).expect("json");
+    assert_eq!(
+        got,
+        serde_json::json!({"model": "llama3", "messages": [], "options": {}})
+    );
+}
+
+/// A refused body never reaches the queue.
+#[tokio::test]
+async fn num_ctx_above_the_limit_gets_400_and_is_not_queued() {
+    let state = fork_state(vec!["http://127.0.0.1:9".into()]);
+    *state.field_rules.lock_or_recover() = llama_rules();
+    let res = call_handler(&state, r#"{"model":"llama3","options":{"num_ctx":16384}}"#).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        state
+            .queues
+            .lock_or_recover()
+            .values()
+            .all(|q| q.is_empty())
+    );
+}

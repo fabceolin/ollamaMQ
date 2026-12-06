@@ -18,6 +18,7 @@ mod clientpath;
 mod config;
 mod control;
 mod dispatcher;
+mod fieldrules;
 mod lock;
 mod reqlog;
 mod tui;
@@ -324,6 +325,18 @@ async fn main() {
         }
         info!("Fair-share weights: {:?}", weights);
         *state.user_weights.lock_or_recover() = weights;
+    }
+    {
+        let rules = fieldrules::FieldRules {
+            canonical_model: file_cfg.settings.canonical_model.clone(),
+            model_aliases: file_cfg.settings.model_aliases.clone().unwrap_or_default(),
+            strip_keep_alive: file_cfg.settings.strip_keep_alive.unwrap_or(false),
+            max_num_ctx: file_cfg.settings.max_num_ctx,
+        };
+        if rules != fieldrules::FieldRules::default() {
+            info!("Field rules: {:?}", rules);
+        }
+        *state.field_rules.lock_or_recover() = rules;
     }
     if let Some(secs) = file_cfg.settings.backend_cooldown_secs {
         state.backend_cooldown_ms.store(

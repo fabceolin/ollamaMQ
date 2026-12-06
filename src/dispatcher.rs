@@ -723,6 +723,9 @@ pub struct AppState {
     /// Fork: fair-share weight per user (`settings.user_weights`). Empty =
     /// upstream behavior (round robin between users with waiting work).
     pub user_weights: Mutex<HashMap<String, f64>>,
+    /// Fork: body rules applied before a request is queued (model tag,
+    /// `keep_alive`, `options.num_ctx`). The default changes nothing.
+    pub field_rules: Mutex<crate::fieldrules::FieldRules>,
 }
 
 /// One line of the TUI Logs panel: a request entering ("IN") or leaving
@@ -967,6 +970,7 @@ impl AppState {
             queued_bytes: std::sync::atomic::AtomicU64::new(0),
             backend_cooldown_ms: std::sync::atomic::AtomicU64::new(DEFAULT_BACKEND_COOLDOWN_MS),
             user_weights: Mutex::new(HashMap::new()),
+            field_rules: Mutex::new(crate::fieldrules::FieldRules::default()),
         }
     }
 
@@ -2484,6 +2488,26 @@ pub async fn proxy_handler(
     let (tx, rx) = mpsc::channel(32);
     let mut task_headers = headers.clone();
     task_headers.remove(axum::http::header::HOST);
+
+    // Fork: field rules (model tag, keep_alive, num_ctx) before queueing.
+    let rules = state.field_rules.lock_or_recover().clone();
+    let body = match crate::fieldrules::apply(&rules, &path, &body) {
+        crate::fieldrules::Outcome::Unchanged => body,
+        crate::fieldrules::Outcome::Rewritten(new_body) => {
+            debug!("Field rules rewrote {} for user {}", path, user_id);
+            new_body
+        }
+        crate::fieldrules::Outcome::Rejected(msg) => {
+            warn!("Field rules refused {} for user {}: {}", path, user_id, msg);
+            let mut dropped = state.dropped_counts.lock_or_recover();
+            *dropped.entry(user_id.clone()).or_insert(0) += 1;
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
 
     let requested_model = extract_requested_model(&body);
 

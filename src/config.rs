@@ -99,6 +99,20 @@ pub struct Settings {
     /// round robin. Weights must be finite and above zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_weights: Option<std::collections::HashMap<String, f64>>,
+    /// Fork field rule: another tag of this model, or one of
+    /// `model_aliases`, is rewritten to this name before queueing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_model: Option<String>,
+    /// Fork field rule: other names (case-insensitive) for `canonical_model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_aliases: Option<Vec<String>>,
+    /// Fork field rule: remove `keep_alive` from Ollama-native requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_keep_alive: Option<bool>,
+    /// Fork field rule: remove `options.num_ctx` up to this value (the host
+    /// default applies) and refuse a larger one with 400.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_num_ctx: Option<u64>,
 }
 
 /// One backend entry from the `backends:` list.
