@@ -313,6 +313,18 @@ async fn main() {
     // probe round running first would classify it `???` and leave it there for
     // a whole tick.
     state.apply_backend_kinds(&backend_kinds);
+    if let Some(weights) = file_cfg.settings.user_weights.clone() {
+        let given = weights.len();
+        let weights = dispatcher::sanitize_user_weights(weights);
+        if weights.len() < given {
+            tracing::warn!(
+                "settings.user_weights: {} entries ignored (weights must be finite and above zero)",
+                given - weights.len()
+            );
+        }
+        info!("Fair-share weights: {:?}", weights);
+        *state.user_weights.lock_or_recover() = weights;
+    }
     if let Some(secs) = file_cfg.settings.backend_cooldown_secs {
         state.backend_cooldown_ms.store(
             secs.saturating_mul(1000),

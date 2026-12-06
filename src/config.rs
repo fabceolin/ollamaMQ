@@ -93,6 +93,12 @@ pub struct Settings {
     /// capped at 12x (default 5 s, so at most 60 s).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_cooldown_secs: Option<u64>,
+    /// Fork: fair-share weight per user (`X-User-ID` or `/c/<client>/`). A
+    /// user with weight 3 gets 3 slots for each slot of a weight-1 user while
+    /// both have waiting work; unlisted users have weight 1. Absent = upstream
+    /// round robin. Weights must be finite and above zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_weights: Option<std::collections::HashMap<String, f64>>,
 }
 
 /// One backend entry from the `backends:` list.
