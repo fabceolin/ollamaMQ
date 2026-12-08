@@ -1,5 +1,5 @@
 //! Tests for the licityeasy fork additions (backend cooldown and requeue,
-//! weighted fair share).
+//! weighted fair share, loaded model after a served call).
 
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -457,5 +457,101 @@ async fn num_ctx_above_the_limit_gets_400_and_is_not_queued() {
             .lock_or_recover()
             .values()
             .all(|q| q.is_empty())
+    );
+}
+
+/// Mock of a cold Ollama host: it lists `llama3`, its `/api/ps` reports no
+/// loaded model (what a health probe taken before the call sees), and it
+/// answers every inference call with 200.
+async fn spawn_cold_ollama_backend() -> (String, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind cold backend");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let c = calls.clone();
+    tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/{*path}",
+            axum::routing::any(move |method: Method, uri: axum::extract::OriginalUri| {
+                let c = c.clone();
+                async move {
+                    match (method, uri.0.path()) {
+                        (Method::GET, "/api/tags") => (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({"models": [{"name": "llama3"}]})),
+                        ),
+                        (Method::GET, "/api/ps") => {
+                            (StatusCode::OK, axum::Json(serde_json::json!({"models": []})))
+                        }
+                        (Method::POST, _) => {
+                            c.fetch_add(1, SeqCst);
+                            (
+                                StatusCode::OK,
+                                axum::Json(serde_json::json!(
+                                    {"message": {"role": "assistant", "content": "ok"}, "done": true}
+                                )),
+                            )
+                        }
+                        _ => (StatusCode::NOT_FOUND, axum::Json(serde_json::json!({}))),
+                    }
+                }
+            }),
+        );
+        let _ = axum::serve(listener, app).await;
+    });
+    (url, calls)
+}
+
+/// Wait until `n` requests are done and every slot is free again.
+async fn wait_until_done(state: &Arc<AppState>, n: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let done = {
+                let backends = state.backends.lock_or_recover();
+                backends.iter().map(|b| b.processed_count).sum::<usize>() == n
+                    && backends.iter().all(|b| b.active_requests == 0)
+            };
+            if done {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the requests were not done within 10s");
+}
+
+/// A host that has just served a model has that model loaded. The next
+/// request for the model must go there and not to a cold host, also before
+/// the next health probe (every 10 s) sees the load. Before, a client that
+/// sent one call after another to cold hosts paid one cold load per host:
+/// 57 s, then 208 s on the second host, in production on 2026-12-07.
+#[tokio::test]
+async fn a_served_model_counts_as_loaded_before_the_next_probe() {
+    let (a, a_calls) = spawn_cold_ollama_backend().await;
+    let (b, b_calls) = spawn_cold_ollama_backend().await;
+    let state = fork_state(vec![a, b]);
+    arm_all(&state);
+    for backend in state.backends.lock_or_recover().iter_mut() {
+        backend.loaded_state_known = true; // probed: nothing loaded
+    }
+    let worker = tokio::spawn(run_worker(state.clone()));
+    // The first health round starts with the worker. Let it finish, so that
+    // it cannot overwrite the loaded state between the two requests.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut first = enqueue(&state, "waz");
+    assert_eq!(first_status(&mut first).await, Some(200));
+    wait_until_done(&state, 1).await;
+    let mut second = enqueue(&state, "waz");
+    assert_eq!(first_status(&mut second).await, Some(200));
+    wait_until_done(&state, 2).await;
+    worker.abort();
+
+    let calls = (a_calls.load(SeqCst), b_calls.load(SeqCst));
+    assert!(
+        calls == (2, 0) || calls == (0, 2),
+        "the second call went to a cold host: calls {calls:?}"
     );
 }

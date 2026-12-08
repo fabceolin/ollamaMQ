@@ -7,9 +7,10 @@
 ![Ollama](https://img.shields.io/badge/Ollama-Proxy-7ed321.svg)
 
 > **Fork note.** This fork (`fabceolin/ollamaMQ`, branch `feat/licityeasy-broker`) adds backend cooldown with
-> requeue, client identity from a `/c/<client>/` URL prefix, weighted fair share and request field rules.
-> See [Fork additions](#fork-additions). Without the new settings it behaves as upstream, except for the
-> cooldown and requeue, which are always on.
+> requeue, client identity from a `/c/<client>/` URL prefix, weighted fair share, request field rules, and
+> a model counted as loaded as soon as a backend serves it. See [Fork additions](#fork-additions). Without
+> the new settings it behaves as upstream, except for the cooldown, the requeue and the loaded model,
+> which are always on.
 
 ## 🚀 Features
 
@@ -524,7 +525,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Fork additions
 
-Four changes for a pool of Ollama hosts that each keep one model loaded, with
+Five changes for a pool of Ollama hosts that each keep one model loaded, with
 `max_concurrent_per_backend: 1`.
 
 ### 1. Backend cooldown and requeue (always on)
@@ -596,6 +597,20 @@ Applied to the JSON body before the request is queued:
 
 A body with nothing to change, or that is not a JSON object, is forwarded byte
 for byte. Without these settings nothing changes.
+
+### 5. Loaded model after a served call (always on)
+
+Upstream learns which models a backend has loaded only from the health probe
+(`/api/ps`, every 10 s). A client that sends one call after another to cold
+hosts paid one cold load per host: the second call went to another cold host,
+because the probe had not yet seen the load on the first host. In production
+that cost 57 s on the first host, then 208 s on the second.
+
+Now a 2xx answer on an inference route adds the request's model to the
+backend's loaded models, under the same lock that frees the slot. The next
+request for that model goes to that backend. The next probe replaces the set
+with what the backend reports, so a model that the backend unloads later
+leaves the set within 10 s.
 
 ### Tests
 

@@ -807,6 +807,18 @@ fn mark_backend_ok(b: &mut BackendStatus) {
     b.down_until = None;
 }
 
+/// Fork: `b` has just served `model`, so the model is loaded there. The health
+/// probe sees the load only up to 10 s later; until then the next request for
+/// the model went to a cold backend and paid a load. The next probe replaces
+/// the whole set with what the backend reports.
+fn mark_model_loaded(b: &mut BackendStatus, model: &str) {
+    if !model_loaded_on(b, model) {
+        let mut loaded = (*b.loaded_models).clone();
+        loaded.insert(model.to_string());
+        b.loaded_models = Arc::new(loaded);
+    }
+}
+
 const FAIR_SHARE_HALF_LIFE: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Recent scheduling load for one user, as an exponentially decaying score.
@@ -2109,6 +2121,7 @@ pub async fn run_worker(state: Arc<AppState>) {
                     let inference = !metadata && is_inference_path(&task.path);
                     let mut host_failed = false;
                     let mut host_ok = false;
+                    let mut model_served = false;
                     let mut requeue_now = false;
 
                     let is_blocked = {
@@ -2166,6 +2179,8 @@ pub async fn run_worker(state: Arc<AppState>) {
                             };
                         host_ok =
                             inference && matches!(&outcome, Ok(r) if !r.status().is_server_error());
+                        model_served =
+                            inference && matches!(&outcome, Ok(r) if r.status().is_success());
                         requeue_now = host_failed
                             && task.requeues < MAX_REQUEUES
                             && !task.responder.is_closed();
@@ -2375,6 +2390,12 @@ pub async fn run_worker(state: Arc<AppState>) {
                             );
                         } else if host_ok {
                             mark_backend_ok(b);
+                        }
+                        // Under the same lock as the slot release above, so the
+                        // dispatcher sees the free slot and the loaded model
+                        // together.
+                        if model_served && let Some(ref m) = task.requested_model {
+                            mark_model_loaded(b, m);
                         }
                     }
                     if requeue_now {
